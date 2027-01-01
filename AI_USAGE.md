@@ -22,4 +22,5 @@ Claude Code (Claude Opus 5.5) as the lead, writing the app code, plus helper age
 ## During the build
 - The reviewer agent found two bugs the passing suite missed: a user-chosen external_id `reversal-of-<n>` could make an entry impossible to reverse, and summaries showed negative outflows after a reversal. Fixed (reserved prefix; reversals as their own line) with regression tests.
 - It also flagged tests too loose to fail (concurrency passed even if 9/10 threads crashed; summary test didn't pin buckets), unaudited support misses, and flags that never cleared when the original was reversed. All fixed.
+- A demo run showed a backdated duplicate still inflating an old month's summary after its reversal; added period close so reported periods can be locked.
 - Rejected catching every DB error per import row (can leave the transaction half-broken); documented the whole-import rollback in NOTES instead.
