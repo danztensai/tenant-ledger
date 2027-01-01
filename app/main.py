@@ -123,9 +123,15 @@ def create_app(database_url: str | None = None) -> FastAPI:
     @app.get("/clients/{client_ref}/overview")
     def client_overview(client_ref: str, p: Principal = Depends(ANY), s: Session = Depends(get_session)):
         """Minimal view for support staff; every support lookup is audited."""
-        data = ledger.overview(s, p, client_ref)
+        try:
+            data = ledger.overview(s, p, client_ref)
+        except ledger.NotFound:
+            if p.role == "support":
+                audit.record(s, p, "view_overview", f"client:{client_ref}", {"found": False})
+                s.commit()
+            raise
         if p.role == "support":
-            audit.record(s, p, "view_overview", f"client:{client_ref}")
+            audit.record(s, p, "view_overview", f"client:{client_ref}", {"found": True})
             s.commit()
         return data
 

@@ -67,9 +67,10 @@ def test_ten_threads_same_external_id_one_row(factory, principal):
     results, errors = _run_concurrently(10, record)
     assert _count(factory, models.Entry.external_id == "RACE-1") == 1
     # losers either got the existing entry back (idempotent) or a clean error — never a second row
-    assert len(results) + len(errors) == 10
-    assert len(set(results)) <= 1
-    assert results, f"nobody succeeded: {errors!r}"
+    # Losers must get the existing entry back, not crash (e.g. "database is locked").
+    assert errors == [], f"unexpected errors: {errors!r}"
+    assert len(results) == 10
+    assert len(set(results)) == 1
 
 
 def test_two_threads_reverse_same_entry_one_wins(factory, principal):
@@ -87,5 +88,6 @@ def test_two_threads_reverse_same_entry_one_wins(factory, principal):
     results, errors = _run_concurrently(2, reverse)
     assert len(results) == 1, f"results={results} errors={errors!r}"
     assert len(errors) == 1
+    assert isinstance(errors[0], ledger.Conflict), repr(errors[0])
     # ledger.Conflict expected; any exception is acceptable as long as no second reversal row exists
     assert _count(factory, models.Entry.reverses_id == entry_id) == 1
