@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 CURRENCIES = {"USD", "EUR", "GBP", "SGD", "HKD", "CNY"}  # all have 2 minor digits
 MAX_AMOUNT = Decimal("1000000000.00")  # larger single amounts are almost always typos
 CENT = Decimal("0.01")
+RESERVED_PREFIX = "reversal-of-"  # system-generated ids for reversal entries
 
 
 def utc_today() -> date:
@@ -50,6 +51,13 @@ class EntryIn(BaseModel):
             raise ValueError("amount is too large")
         if v > MAX_AMOUNT:
             raise ValueError("amount exceeds the 1,000,000,000.00 single-entry limit")
+        return v
+
+    @field_validator("external_id")
+    @classmethod
+    def _not_reserved(cls, v: str) -> str:
+        if v.startswith(RESERVED_PREFIX):
+            raise ValueError(f"external_id prefix {RESERVED_PREFIX!r} is reserved for reversals")
         return v
 
     @field_validator("currency")

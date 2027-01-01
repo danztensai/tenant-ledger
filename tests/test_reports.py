@@ -64,6 +64,7 @@ def test_monthly_summary_adds_up(client):
         "inflows": "500.00",
         "outflows": "200.00",   # reported positive
         "fees": "10.00",        # reported positive
+        "reversals": "0.00",    # corrections posted this month (signed)
         "net_change": "290.00",
         "closing": "1290.00",
     }
@@ -89,8 +90,10 @@ def test_summary_with_reversal(client):
     # original month unchanged
     assert summary(client, "2026-01")["currencies"]["USD"] == before
     # current month: opening 700, reversal puts 300 back -> net +300, closing 1000
-    # (we don't pin which bucket the reversal is reported in, only the totals)
+    # The reversal has its own signed line; no bucket goes negative.
     cur = summary(client, this_month)["currencies"]["USD"]
+    assert cur["reversals"] == "300.00"
+    assert (cur["inflows"], cur["outflows"], cur["fees"]) == ("0.00", "0.00", "0.00")
     assert cur["opening"] == "700.00"
     assert cur["net_change"] == "300.00"
     assert cur["closing"] == "1000.00"

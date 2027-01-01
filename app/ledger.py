@@ -5,7 +5,7 @@ Entries are append-only: corrections are new reversal entries, never edits or de
 from dataclasses import dataclass, field
 from datetime import date
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import case, exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
@@ -43,6 +43,13 @@ class RecordResult:
 def _not_reversed():
     rev = aliased(Entry)
     return ~exists().where(rev.reverses_id == Entry.id)
+
+
+def _flag_open():
+    """Flagged possible duplicate, unresolved: neither it nor the entry it matches has been reversed."""
+    rev = aliased(Entry)
+    return Entry.possible_duplicate_of.is_not(None) & _not_reversed() & ~exists().where(
+        rev.reverses_id == Entry.possible_duplicate_of)
 
 
 def _same_data(e: Entry, data: EntryIn) -> bool:
@@ -141,7 +148,9 @@ def reverse_entry(session: Session, principal: Principal, entry_id: int, reason:
             session.add(reversal)
             session.flush()
     except IntegrityError:
-        raise Conflict("entry already reversed")
+        if session.scalar(select(Entry.id).where(Entry.reverses_id == original.id)) is not None:
+            raise Conflict("entry already reversed")
+        raise
     audit.record(session, principal, "reverse_entry", f"entry:{original.id}",
                  {"reversal_id": reversal.id, "reason": reason})
     return reversal
@@ -176,16 +185,18 @@ def balances(session: Session, principal: Principal, client_ref: str, as_of: dat
 
 
 def monthly_summary(session: Session, principal: Principal, client_ref: str, start: date, end: date) -> dict:
-    """[start, end) month. Outflows and fees are reported as positive amounts."""
+    """[start, end) month. Inflows/outflows/fees count original entries (outflows & fees positive);
+    corrections appear as a separate signed `reversals` line, so no bucket ever goes negative."""
     require_client(session, principal, client_ref)
     base = _client_filter(principal, client_ref)
     opening = dict(session.execute(
         select(Entry.currency, func.sum(Entry.amount_minor)).where(*base, Entry.effective_date < start)
         .group_by(Entry.currency)).all())
+    kind = case((Entry.reverses_id.is_not(None), "reversal"), else_=Entry.type)
     period = session.execute(
-        select(Entry.currency, Entry.type, func.sum(Entry.amount_minor))
+        select(Entry.currency, kind, func.sum(Entry.amount_minor))
         .where(*base, Entry.effective_date >= start, Entry.effective_date < end)
-        .group_by(Entry.currency, Entry.type)).all()
+        .group_by(Entry.currency, kind)).all()
     by_cur: dict[str, dict[str, int]] = {}
     for cur, typ, total in period:
         by_cur.setdefault(cur, {})[typ] = total
@@ -193,10 +204,11 @@ def monthly_summary(session: Session, principal: Principal, client_ref: str, sta
     for cur in sorted(set(opening) | set(by_cur)):
         t = by_cur.get(cur, {})
         inflows, outflows, fees = t.get("deposit", 0), -t.get("withdrawal", 0), -t.get("fee", 0)
-        net = inflows - outflows - fees
+        reversals = t.get("reversal", 0)  # signed: corrections posted this month
+        net = inflows - outflows - fees + reversals
         open_ = opening.get(cur, 0)
         out[cur] = {k: format_minor(v) for k, v in {
-            "opening": open_, "inflows": inflows, "outflows": outflows, "fees": fees,
+            "opening": open_, "inflows": inflows, "outflows": outflows, "fees": fees, "reversals": reversals,
             "net_change": net, "closing": open_ + net}.items()}
     return out
 
@@ -207,7 +219,7 @@ def overview(session: Session, principal: Principal, client_ref: str) -> dict:
     base = _client_filter(principal, client_ref)
     count, last = session.execute(select(func.count(Entry.id), func.max(Entry.effective_date)).where(*base)).one()
     under_review = session.scalar(select(exists().where(
-        *base, Entry.possible_duplicate_of.is_not(None), _not_reversed())))
+        *base, _flag_open())))
     return {
         "client_ref": client_ref,
         "balances": balances(session, principal, client_ref, utc_today()),
@@ -220,8 +232,7 @@ def overview(session: Session, principal: Principal, client_ref: str) -> dict:
 def open_flags(session: Session, principal: Principal) -> list[Entry]:
     """Possible duplicates not yet resolved (resolving = reversing the duplicate)."""
     return list(session.scalars(select(Entry).where(
-        Entry.firm_id == principal.firm_id, Entry.possible_duplicate_of.is_not(None), _not_reversed()
-    ).order_by(Entry.id)))
+        Entry.firm_id == principal.firm_id, _flag_open()).order_by(Entry.id)))
 
 
 def audit_events(session: Session, principal: Principal, limit: int) -> list[AuditEvent]:
