@@ -182,6 +182,9 @@ def reverse_entry(session: Session, principal: Principal, entry_id: int, reason:
         raise Invalid("a reversal cannot be reversed; record a new entry instead")
     if session.scalar(select(Entry.id).where(Entry.reverses_id == original.id)) is not None:
         raise Conflict("entry already reversed")
+    locked = closed_through(session, principal.firm_id)
+    if locked is not None and utc_today() <= locked:
+        raise Invalid("today falls inside a closed period; cannot post the reversal")  # defensive: clock skew
 
     reversal = Entry(
         firm_id=principal.firm_id, client_ref=original.client_ref, type=original.type,

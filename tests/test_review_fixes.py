@@ -41,3 +41,8 @@ def test_entry_and_audit_are_atomic(client, monkeypatch):
     monkeypatch.undo()
     # No entry was saved without its audit row.
     assert client.get("/clients/NB-001/balance", headers=ALICE).status_code == 404
+
+
+def test_unrealistic_month_is_422_not_500(client):
+    client.post("/entries", json=entry(), headers=ALICE)
+    assert client.get("/clients/NB-001/summary?month=0001-01", headers=ALICE).status_code == 422

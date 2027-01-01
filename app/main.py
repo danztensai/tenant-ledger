@@ -116,7 +116,7 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 "balances": ledger.balances(s, p, client_ref, as_of)}
 
     @app.get("/clients/{client_ref}/summary")
-    def client_summary(client_ref: str, month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    def client_summary(client_ref: str, month: str = Query(pattern=r"^(19|20)\d{2}-(0[1-9]|1[0-2])$"),
                        p: Principal = Depends(READ), s: Session = Depends(get_session)):
         y, m = map(int, month.split("-"))
         start, end = date(y, m, 1), date(y + (m == 12), m % 12 + 1, 1)
