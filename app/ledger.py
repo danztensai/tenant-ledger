@@ -250,6 +250,22 @@ def overview(session: Session, principal: Principal, client_ref: str) -> dict:
     }
 
 
+def reconcile(session: Session, principal: Principal, client_ref: str, currency: str,
+              custodian_minor: int, as_of: date) -> dict:
+    """Compare our balance with the custodian's figure; open lookalike flags help explain a gap."""
+    require_client(session, principal, client_ref)
+    base = (*_client_filter(principal, client_ref), Entry.currency == currency)
+    ours = session.scalar(select(func.coalesce(func.sum(Entry.amount_minor), 0))
+                          .where(*base, Entry.effective_date <= as_of))
+    flags = session.scalar(select(func.count(Entry.id)).where(*base, Entry.effective_date <= as_of, _flag_open()))
+    diff = ours - custodian_minor
+    return {
+        "client_ref": client_ref, "currency": currency, "as_of": as_of.isoformat(),
+        "ledger_balance": format_minor(ours), "custodian_balance": format_minor(custodian_minor),
+        "difference": format_minor(diff), "matches": diff == 0, "open_possible_duplicates": flags,
+    }
+
+
 def open_flags(session: Session, principal: Principal) -> list[Entry]:
     """Possible duplicates not yet resolved (resolving = reversing the duplicate)."""
     return list(session.scalars(select(Entry).where(

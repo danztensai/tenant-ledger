@@ -15,7 +15,7 @@ from app import audit, ledger
 from app.auth import Principal, get_session, require
 from app.db import make_engine, make_session_factory
 from app.models import Base
-from app.schemas import ClosePeriodIn, EntryIn, ImportIn, ReverseIn, entry_out, utc_today
+from app.schemas import ClosePeriodIn, EntryIn, ImportIn, ReconcileIn, ReverseIn, entry_out, utc_today
 from app.seed import seed
 
 WRITE = require("write")
@@ -122,6 +122,13 @@ def create_app(database_url: str | None = None) -> FastAPI:
         start, end = date(y, m, 1), date(y + (m == 12), m % 12 + 1, 1)
         return {"client_ref": client_ref, "month": month,
                 "currencies": ledger.monthly_summary(s, p, client_ref, start, end)}
+
+    @app.post("/clients/{client_ref}/reconcile")
+    def client_reconcile(client_ref: str, data: ReconcileIn, p: Principal = Depends(READ),
+                         s: Session = Depends(get_session)):
+        """Read-only check: does our balance match the custodian's statement?"""
+        return ledger.reconcile(s, p, client_ref, data.currency, int(data.custodian_balance * 100),
+                                data.as_of or utc_today())
 
     @app.get("/clients/{client_ref}/overview")
     def client_overview(client_ref: str, p: Principal = Depends(ANY), s: Session = Depends(get_session)):

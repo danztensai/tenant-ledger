@@ -15,6 +15,12 @@ def utc_today() -> date:
     return datetime.now(timezone.utc).date()
 
 
+def check_currency(v: str) -> str:
+    if v not in CURRENCIES:
+        raise ValueError(f"unknown currency; allowed: {', '.join(sorted(CURRENCIES))}")
+    return v
+
+
 def format_minor(minor: int) -> str:
     sign = "-" if minor < 0 else ""
     return f"{sign}{abs(minor) // 100}.{abs(minor) % 100:02d}"
@@ -63,9 +69,7 @@ class EntryIn(BaseModel):
     @field_validator("currency")
     @classmethod
     def _currency(cls, v: str) -> str:
-        if v not in CURRENCIES:
-            raise ValueError(f"unknown currency; allowed: {', '.join(sorted(CURRENCIES))}")
-        return v
+        return check_currency(v)
 
     @field_validator("effective_date")
     @classmethod
@@ -87,6 +91,27 @@ class ImportIn(BaseModel):
 class ClosePeriodIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     through: date
+
+
+class ReconcileIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    currency: str
+    custodian_balance: Decimal  # may be negative; never rounded
+    as_of: date | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def _currency(cls, v: str) -> str:
+        return check_currency(v)
+
+    @field_validator("custodian_balance")
+    @classmethod
+    def _balance(cls, v: Decimal) -> Decimal:
+        if not v.is_finite() or abs(v) > MAX_AMOUNT * 1000:
+            raise ValueError("custodian_balance out of range")
+        if v != v.quantize(CENT):
+            raise ValueError("custodian_balance must have at most 2 decimal places (never rounded)")
+        return v
 
 
 class ReverseIn(BaseModel):
