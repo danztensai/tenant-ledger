@@ -3,7 +3,7 @@
 Entries are append-only: corrections are new reversal entries, never edits or deletes.
 """
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import case, exists, func, select
 from sqlalchemy.exc import IntegrityError
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app import audit
 from app.auth import Principal
-from app.models import AuditEvent, Entry, PeriodClose
+from app.models import AuditEvent, BalanceSnapshot, Entry, PeriodClose
 from app.schemas import EntryIn, format_minor, utc_today
 
 SIGN = {"deposit": 1, "withdrawal": -1, "fee": -1}
@@ -83,11 +83,31 @@ def _find_lookalike(session: Session, firm_id: int, data: EntryIn, amount_minor:
     )
 
 
+def sums_through(session: Session, firm_id: int, client_ref: str, as_of: date) -> dict[str, int]:
+    """Balance per currency (cents) for entries dated <= as_of.
+
+    Starts from the latest period-close snapshot on or before as_of, then adds only the entries
+    after it — so the cost grows with activity since the last close, not with the client's whole
+    history. Correct because nothing can be posted into a closed period (see record_entry).
+    """
+    snap_date = session.scalar(select(func.max(BalanceSnapshot.as_of)).where(
+        BalanceSnapshot.firm_id == firm_id, BalanceSnapshot.client_ref == client_ref,
+        BalanceSnapshot.as_of <= as_of))
+    totals: dict[str, int] = {}
+    entry_filter = [Entry.firm_id == firm_id, Entry.client_ref == client_ref, Entry.effective_date <= as_of]
+    if snap_date is not None:
+        totals = dict(session.execute(select(BalanceSnapshot.currency, BalanceSnapshot.balance_minor).where(
+            BalanceSnapshot.firm_id == firm_id, BalanceSnapshot.client_ref == client_ref,
+            BalanceSnapshot.as_of == snap_date)).all())
+        entry_filter.append(Entry.effective_date > snap_date)
+    for cur, total in session.execute(
+            select(Entry.currency, func.sum(Entry.amount_minor)).where(*entry_filter).group_by(Entry.currency)):
+        totals[cur] = totals.get(cur, 0) + total
+    return totals
+
+
 def _balance_minor(session: Session, firm_id: int, client_ref: str, currency: str) -> int:
-    return session.scalar(
-        select(func.coalesce(func.sum(Entry.amount_minor), 0)).where(
-            Entry.firm_id == firm_id, Entry.client_ref == client_ref, Entry.currency == currency)
-    )
+    return sums_through(session, firm_id, client_ref, utc_today()).get(currency, 0)
 
 
 def _negative_balance_warning(session: Session, firm_id: int, client_ref: str, currency: str) -> list[dict]:
@@ -107,8 +127,14 @@ def close_period(session: Session, principal: Principal, through: date) -> date:
     if current is not None and through <= current:
         raise Conflict(f"already closed through {current.isoformat()}")
     session.add(PeriodClose(firm_id=principal.firm_id, closed_through=through, closed_by=principal.owner))
+    rows = session.execute(
+        select(Entry.client_ref, Entry.currency, func.sum(Entry.amount_minor))
+        .where(Entry.firm_id == principal.firm_id, Entry.effective_date <= through)
+        .group_by(Entry.client_ref, Entry.currency)).all()
+    session.add_all(BalanceSnapshot(firm_id=principal.firm_id, client_ref=ref, currency=cur, as_of=through,
+                                    balance_minor=total) for ref, cur, total in rows)
     audit.record(session, principal, "close_period", f"period:{through.isoformat()}",
-                 {"previous": current.isoformat() if current else None})
+                 {"previous": current.isoformat() if current else None, "snapshots": len(rows)})
     return through
 
 
@@ -197,12 +223,8 @@ def list_entries(session: Session, principal: Principal, client_ref: str) -> lis
 
 def balances(session: Session, principal: Principal, client_ref: str, as_of: date) -> dict[str, str]:
     require_client(session, principal, client_ref)
-    rows = session.execute(
-        select(Entry.currency, func.sum(Entry.amount_minor))
-        .where(*_client_filter(principal, client_ref), Entry.effective_date <= as_of)
-        .group_by(Entry.currency).order_by(Entry.currency)
-    ).all()
-    return {cur: format_minor(total) for cur, total in rows}
+    totals = sums_through(session, principal.firm_id, client_ref, as_of)
+    return {cur: format_minor(totals[cur]) for cur in sorted(totals)}
 
 
 def monthly_summary(session: Session, principal: Principal, client_ref: str, start: date, end: date) -> dict:
@@ -210,9 +232,7 @@ def monthly_summary(session: Session, principal: Principal, client_ref: str, sta
     corrections appear as a separate signed `reversals` line, so no bucket ever goes negative."""
     require_client(session, principal, client_ref)
     base = _client_filter(principal, client_ref)
-    opening = dict(session.execute(
-        select(Entry.currency, func.sum(Entry.amount_minor)).where(*base, Entry.effective_date < start)
-        .group_by(Entry.currency)).all())
+    opening = sums_through(session, principal.firm_id, client_ref, start - timedelta(days=1))
     kind = case((Entry.reverses_id.is_not(None), "reversal"), else_=Entry.type)
     period = session.execute(
         select(Entry.currency, kind, func.sum(Entry.amount_minor))
@@ -255,8 +275,7 @@ def reconcile(session: Session, principal: Principal, client_ref: str, currency:
     """Compare our balance with the custodian's figure; open lookalike flags help explain a gap."""
     require_client(session, principal, client_ref)
     base = (*_client_filter(principal, client_ref), Entry.currency == currency)
-    ours = session.scalar(select(func.coalesce(func.sum(Entry.amount_minor), 0))
-                          .where(*base, Entry.effective_date <= as_of))
+    ours = sums_through(session, principal.firm_id, client_ref, as_of).get(currency, 0)
     flags = session.scalar(select(func.count(Entry.id)).where(*base, Entry.effective_date <= as_of, _flag_open()))
     diff = ours - custodian_minor
     return {

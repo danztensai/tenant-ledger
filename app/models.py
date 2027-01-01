@@ -75,3 +75,19 @@ class PeriodClose(Base):
     closed_through: Mapped[date] = mapped_column(Date)
     closed_by: Mapped[str] = mapped_column(String(64))
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class BalanceSnapshot(Base):
+    """Balance per client+currency at a closed period's end. Safe to cache: a closed period can never change."""
+    __tablename__ = "balance_snapshots"
+    __table_args__ = (
+        UniqueConstraint("firm_id", "client_ref", "currency", "as_of", name="uq_snapshot"),
+        Index("ix_snapshots_lookup", "firm_id", "client_ref", "as_of"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    client_ref: Mapped[str] = mapped_column(String(64))
+    currency: Mapped[str] = mapped_column(String(3))
+    as_of: Mapped[date] = mapped_column(Date)
+    balance_minor: Mapped[int] = mapped_column(BigInteger)
