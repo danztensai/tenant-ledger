@@ -5,7 +5,6 @@
 4. Lookalikes (same client/type/amount/currency/date, new id) are saved but flagged and listed in /flags until either side is reversed.
 5. Corrections are reversals dated today (own line in summaries); history is never edited. Entry + audit row commit together. Overdrafts are recorded with a warning: the ledger records what custodians report.
 6. Support gets an allowlist view (balances, last activity, count, under review) by exact client_ref; every lookup, hit or miss, is audited.
-7. Risks: SQLite BEGIN IMMEDIATE serializes all requests (safe, limits throughput); on Postgres the lookalike/overdraft checks need a per-client lock; an unexpected DB error rolls back the whole import (re-send is safe); backdated entries can change past balances (next: period close).
-8. Also risks: demo keys are seeded; audit shares the DB (prod: SSO users, write-once audit store).
-9. Skipped: transfers, FX, suspicious-activity rules, rate limiting, CSV upload, export: each needs rules agreed with the firm.
-10. 100x: SQLite -> Postgres; live SUM summaries -> monthly balance snapshots; large imports -> background jobs; noisy tenants -> per-firm rate limits at the gateway.
+7. Risks: SQLite BEGIN IMMEDIATE serializes requests (safe, limits throughput); on Postgres lookalike/overdraft checks need a per-client lock; an unexpected DB error rolls back the whole import (re-send is safe); backdated entries can change past balances (next: period close); demo keys are seeded; audit shares the DB (prod: SSO users, write-once audit store).
+8. Skipped: transfers, FX, suspicious-activity rules, rate limiting, CSV upload, export: each needs rules agreed with the firm.
+9. 100x: SQLite -> Postgres; live SUM summaries -> monthly balance snapshots; large imports -> background jobs; noisy tenants -> per-firm rate limits at the gateway.
