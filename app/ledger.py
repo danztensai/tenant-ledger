@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app import audit
 from app.auth import Principal
-from app.models import AuditEvent, Entry
+from app.models import AuditEvent, Entry, PeriodClose
 from app.schemas import EntryIn, format_minor, utc_today
 
 SIGN = {"deposit": 1, "withdrawal": -1, "fee": -1}
@@ -95,10 +95,31 @@ def _negative_balance_warning(session: Session, firm_id: int, client_ref: str, c
     return [{"code": "negative_balance", "currency": currency, "balance": format_minor(bal)}] if bal < 0 else []
 
 
+def closed_through(session: Session, firm_id: int) -> date | None:
+    return session.scalar(select(func.max(PeriodClose.closed_through)).where(PeriodClose.firm_id == firm_id))
+
+
+def close_period(session: Session, principal: Principal, through: date) -> date:
+    """Lock every date up to and including `through`. Only moves forward; no reopening via the API."""
+    if through >= utc_today():
+        raise Invalid("can only close periods that have ended (date must be before today)")
+    current = closed_through(session, principal.firm_id)
+    if current is not None and through <= current:
+        raise Conflict(f"already closed through {current.isoformat()}")
+    session.add(PeriodClose(firm_id=principal.firm_id, closed_through=through, closed_by=principal.owner))
+    audit.record(session, principal, "close_period", f"period:{through.isoformat()}",
+                 {"previous": current.isoformat() if current else None})
+    return through
+
+
 def record_entry(session: Session, principal: Principal, data: EntryIn, via: str = "api") -> RecordResult:
     existing = _by_external_id(session, principal.firm_id, data.external_id)
     if existing is not None:
-        return _existing_result(existing, data)
+        return _existing_result(existing, data)  # a re-sent, already-recorded row is still just a duplicate
+
+    locked = closed_through(session, principal.firm_id)
+    if locked is not None and data.effective_date <= locked:
+        raise Invalid(f"period closed through {locked.isoformat()}; post the correction in the current period")
 
     amount_minor = SIGN[data.type] * data.amount_minor
     lookalike = _find_lookalike(session, principal.firm_id, data, amount_minor)

@@ -84,6 +84,11 @@ class ImportIn(BaseModel):
     rows: list[Any] = Field(max_length=5000)
 
 
+class ClosePeriodIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    through: date
+
+
 class ReverseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(min_length=1, max_length=500)

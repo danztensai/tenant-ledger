@@ -63,3 +63,15 @@ class AuditEvent(Base):
     target: Mapped[str] = mapped_column(String(128))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PeriodClose(Base):
+    """Append-only: each row moves a firm's closed-through date forward. Latest row wins."""
+    __tablename__ = "period_closes"
+    __table_args__ = (Index("ix_period_closes_firm", "firm_id", "closed_through"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    firm_id: Mapped[int] = mapped_column(ForeignKey("firms.id"))
+    closed_through: Mapped[date] = mapped_column(Date)
+    closed_by: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

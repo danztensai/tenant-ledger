@@ -15,7 +15,7 @@ from app import audit, ledger
 from app.auth import Principal, get_session, require
 from app.db import make_engine, make_session_factory
 from app.models import Base
-from app.schemas import EntryIn, ImportIn, ReverseIn, entry_out, utc_today
+from app.schemas import ClosePeriodIn, EntryIn, ImportIn, ReverseIn, entry_out, utc_today
 from app.seed import seed
 
 WRITE = require("write")
@@ -82,6 +82,9 @@ def create_app(database_url: str | None = None) -> FastAPI:
                 report["conflicts"] += 1
                 report["rejected"].append({"row": i, "external_id": ext, "errors": [str(e)]})
                 continue
+            except ledger.Invalid as e:  # e.g. dated inside a closed period
+                report["rejected"].append({"row": i, "external_id": ext, "errors": [str(e)]})
+                continue
             if not result.created:
                 report["duplicates"] += 1
                 continue
@@ -134,6 +137,18 @@ def create_app(database_url: str | None = None) -> FastAPI:
             audit.record(s, p, "view_overview", f"client:{client_ref}", {"found": True})
             s.commit()
         return data
+
+    @app.get("/periods")
+    def periods(p: Principal = Depends(READ), s: Session = Depends(get_session)):
+        locked = ledger.closed_through(s, p.firm_id)
+        return {"closed_through": locked.isoformat() if locked else None}
+
+    @app.post("/periods/close", status_code=201)
+    def close_period(data: ClosePeriodIn, p: Principal = Depends(WRITE), s: Session = Depends(get_session)):
+        """After closing, balances and summaries up to that date can never change again."""
+        through = ledger.close_period(s, p, data.through)
+        s.commit()
+        return {"closed_through": through.isoformat()}
 
     @app.get("/flags")
     def flags(p: Principal = Depends(READ), s: Session = Depends(get_session)):
